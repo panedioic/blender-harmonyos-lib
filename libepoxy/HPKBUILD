@@ -1,0 +1,213 @@
+#!/bin/bash
+
+# -----------------------------------------------------------------------------
+# libepoxy HPKBUILD - OpenHarmony 鸿蒙适配
+# -----------------------------------------------------------------------------
+
+pkgname=libepoxy
+pkgver=1.5.10
+pkgrel=0
+pkgdesc="A library for handling OpenGL function pointer management"
+url="https://github.com/anholt/libepoxy"
+archs=("arm64-v8a")
+license=("MIT")
+depends=()
+makedepends=("meson" "ninja")
+autounpack=false
+downloadpackage=false
+buildtools="meson"
+srcpath="${LYCIUM_ROOT}/../Projects/${pkgname}"
+builddir="${pkgname}-${pkgver}"
+
+# -----------------------------------------------------------------------------
+# prepare()：准备源码
+# -----------------------------------------------------------------------------
+prepare() {
+    echo "=> Preparing source for ${pkgname}"
+    if [ -d "$srcpath" ]; then
+        echo "Using local source from: $srcpath"
+        mkdir -p "$builddir"
+        cp -rf "$srcpath"/* "$builddir/"
+        find "$builddir" -name "*.bak" -type f -delete 2>/dev/null || true
+        find "$builddir" -name "*:Zone.Identifier" -type f -delete 2>/dev/null || true
+        echo "Prepare completed in: $builddir"
+    else
+        # 如果你希望从网络下载，可以将上面的逻辑注释，使用下面的 wget 逻辑
+        echo "Source not found locally. Trying to download..."
+        wget "https://github.com/anholt/libepoxy/archive/refs/tags/${pkgver}.tar.gz" -O "${pkgname}-${pkgver}.tar.gz"
+        tar -xf "${pkgname}-${pkgver}.tar.gz"
+        # mv "libepoxy-${pkgver}" "${builddir}"
+        echo "Prepare completed in: $builddir"
+    fi
+    
+    echo "=> Injecting HiLog Debugger & Path Patches into libepoxy..."
+
+    # 将判断宏替换掉，让它把 __OHOS__ 也视作与 Android 相同的加载路径策略
+    sed -i 's/defined(__ANDROID__)/defined(__ANDROID__) || defined(__OHOS__)/g' ${builddir}/src/dispatch_common.c
+    
+    # 替换基础库名
+    sed -i 's/"libEGL.so.1"/"libEGL.so"/g' ${builddir}/src/dispatch_common.c
+    sed -i 's/"libGLESv2.so.2"/"libGLESv3.so"/g' ${builddir}/src/dispatch_common.c
+    sed -i 's/"libGLESv2.so"/"libGLESv3.so"/g' ${builddir}/src/dispatch_common.c
+    sed -i 's/"libGLESv1_CM.so.1"/"libGLESv3.so"/g' ${builddir}/src/dispatch_common.c
+    sed -i 's/"libGL.so.1"/"libGLESv3.so"/g' ${builddir}/src/dispatch_common.c
+
+    echo "Prepare completed in: $builddir"
+}
+
+# -----------------------------------------------------------------------------
+# build()：编译构建
+# -----------------------------------------------------------------------------
+build() {
+    echo "=> Building ${pkgname} for architecture: ${ARCH}"
+    cd "$builddir"
+
+    # 判断当前编译的架构类型
+    if [ "$ARCH" == "arm64-v8a" ]; then
+        TARGET_TRIPLE="aarch64-linux-ohos"
+        CPU_FAMILY="aarch64"
+    elif [ "$ARCH" == "armeabi-v7a" ]; then
+        TARGET_TRIPLE="arm-linux-ohos"
+        CPU_FAMILY="arm"
+    else
+        echo "Unsupported ARCH: $ARCH"
+        exit 1
+    fi
+
+    # 设置交叉编译环境变量
+    export CC="${OHOS_SDK}/native/llvm/bin/clang"
+    export CXX="${OHOS_SDK}/native/llvm/bin/clang++"
+    export AR="${OHOS_SDK}/native/llvm/bin/llvm-ar"
+    export RANLIB="${OHOS_SDK}/native/llvm/bin/llvm-ranlib"
+    export STRIP="${OHOS_SDK}/native/llvm/bin/llvm-strip"
+
+    export CFLAGS="--target=${TARGET_TRIPLE} --sysroot=${OHOS_SDK}/native/sysroot -O2 -fPIC"
+    export CXXFLAGS="--target=${TARGET_TRIPLE} --sysroot=${OHOS_SDK}/native/sysroot -O2 -fPIC"
+    export LDFLAGS="--target=${TARGET_TRIPLE} --sysroot=${OHOS_SDK}/native/sysroot"
+
+    # 创建 Meson 交叉编译配置文件
+    cat > ohos-cross.ini << EOF
+[binaries]
+c = '${CC}'
+cpp = '${CXX}'
+ar = '${AR}'
+strip = '${STRIP}'
+pkgconfig = 'pkg-config'
+
+[built-in options]
+c_args = ['--target=${TARGET_TRIPLE}', '--sysroot=${OHOS_SDK}/native/sysroot', '-O2', '-fPIC']
+cpp_args = ['--target=${TARGET_TRIPLE}', '--sysroot=${OHOS_SDK}/native/sysroot', '-O2', '-fPIC']
+c_link_args = ['--target=${TARGET_TRIPLE}', '--sysroot=${OHOS_SDK}/native/sysroot']
+cpp_link_args = ['--target=${TARGET_TRIPLE}', '--sysroot=${OHOS_SDK}/native/sysroot']
+
+[host_machine]
+system = 'linux'
+cpu_family = '${CPU_FAMILY}'
+cpu = '${CPU_FAMILY}'
+endian = 'little'
+EOF
+
+    # Meson 配置：为适用于鸿蒙（无需 X11 和 GLX，开启 EGL）
+    meson setup ohos-build \
+        --cross-file ohos-cross.ini \
+        --prefix=/usr \
+        --buildtype=release \
+        -Degl=yes \
+        -Dglx=no \
+        -Dx11=false \
+        -Dtests=false \
+        > "$buildlog" 2>&1
+
+    ret=$?
+    if [ $ret -ne 0 ]; then
+        echo "Meson configuration failed!"
+        cat "$buildlog" >&2
+        cd "$OLDPWD"
+        return $ret
+    fi
+
+    # 编译
+    ninja -C ohos-build >> "$buildlog" 2>&1
+    ret=$?
+
+    cd "$OLDPWD"
+    return $ret
+}
+
+# -----------------------------------------------------------------------------
+# check()：验证构建产物
+# -----------------------------------------------------------------------------
+check() {
+    echo "=> Checking ${pkgname}"
+    echo "Tests have been disabled during meson setup. Run on OpenHarmony device to verify library."
+}
+
+# -----------------------------------------------------------------------------
+# package()：打包产物
+# -----------------------------------------------------------------------------
+package() {
+    echo "=> Packaging ${pkgname}"
+    : ${destdir:=${LYCIUM_ROOT}/usr/${pkgname}/${ARCH}}
+
+    # 进入源码目录
+    cd ${builddir}
+
+    # 利用 ninja 直接进行 install，指定目标输出目录 DESTDIR
+    DESTDIR="${destdir}" ninja -C ohos-build install > /dev/null 2>&1
+
+    # 清除多余及不安全文件
+    find "${destdir}" -name "*.bak" -type f -delete 2>/dev/null || true
+    find "${destdir}" -name "*:Zone.Identifier" -type f -delete 2>/dev/null || true
+
+    echo "  ✅ Installed libepoxy libraries and headers to ${destdir}"
+
+    return 0
+}
+
+# -----------------------------------------------------------------------------
+# archive()：打包成 tar.gz 和 HNP (可选)
+# -----------------------------------------------------------------------------
+archive() {
+    echo "=> Archiving ${pkgname}"
+    export HNP_TOOL="${HNP_TOOL:-${OHOS_SDK}/toolchains/hnpcli}"
+
+    mkdir -p ${LYCIUM_ROOT}/output/$ARCH
+
+    # 打包 tar.gz
+    pushd ${LYCIUM_ROOT}/usr/${pkgname}/${ARCH} > /dev/null 2>&1
+    tar -zcf ${LYCIUM_ROOT}/output/$ARCH/${pkgname}_${pkgver}.tar.gz .
+    echo "Archive completed: ${LYCIUM_ROOT}/output/$ARCH/${pkgname}_${pkgver}.tar.gz"
+    popd > /dev/null 2>&1
+
+    # 打包 HNP (鸿蒙 Native Package)
+    if [ -f "${HNP_TOOL}" ]; then
+        # 注意需要你的源码目录中有相应的 hnp.json，如果没有可以删除 HNP 打包步骤
+        if [ -f "${LYCIUM_ROOT}/../thirdparty/${pkgname}/hnp.json" ]; then
+            cp ${LYCIUM_ROOT}/../thirdparty/${pkgname}/hnp.json ${LYCIUM_ROOT}/usr/${pkgname}/${ARCH}/
+            ${HNP_TOOL} pack \
+                -i ${LYCIUM_ROOT}/usr/${pkgname}/${ARCH} \
+                -o ${LYCIUM_ROOT}/output/$ARCH/
+            echo "Archive completed: ${LYCIUM_ROOT}/output/$ARCH/${pkgname}.hnp"
+        fi
+    else
+        echo "Warning: hnpcli not found at ${HNP_TOOL}, skipping HNP generation."
+    fi
+}
+
+# -----------------------------------------------------------------------------
+# cleanbuild()：清理构建产物
+# -----------------------------------------------------------------------------
+cleanbuild() {
+    echo "=> Cleaning build artifacts for ${pkgname}..."
+
+    # 清理构建目录
+    rm -rf "${LYCIUM_ROOT}/../thirdparty/${pkgname}/${builddir}"
+
+    # 清理 output
+    # rm -rf "${LYCIUM_ROOT}/output/$ARCH/${pkgname}_${pkgver}.tar.gz"
+
+    # 清理 usr 产物
+    rm -rf "${LYCIUM_ROOT}/usr/${pkgname}/${ARCH}"
+
+    echo "Clean completed"
+}

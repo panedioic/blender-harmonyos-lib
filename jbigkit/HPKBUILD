@@ -1,0 +1,116 @@
+#!/bin/bash
+# -----------------------------------------------------------------------------
+# jbigkit HPKBUILD - 为鸿蒙交叉编译适配
+# -----------------------------------------------------------------------------
+pkgname=jbigkit
+pkgver=2.1
+pkgdesc="Lossless data compression standard for bi-level images"
+url="https://www.cl.cam.ac.uk/~mgk25/jbigkit/"
+archs=("arm64-v8a")
+license=("GPL-2.0-only")
+depends=()
+makedepends=()
+
+source="https://www.cl.cam.ac.uk/~mgk25/jbigkit/download/jbigkit-${pkgver}.tar.gz"
+autounpack=true
+downloadpackage=true
+buildtools="make"
+
+builddir=jbigkit-${pkgver}
+packagename=${builddir}.tar.gz
+
+# -----------------------------------------------------------------------------
+# prepare()
+# -----------------------------------------------------------------------------
+prepare() {
+    # 拷贝一份专供当前架构编译的源码，避免多架构并发编译冲突
+    rm -rf "$builddir-$ARCH-build"
+    cp -rf "$builddir" "$builddir-$ARCH-build"
+    
+    # 修正 Makefile：原生的 Makefile 强制使用了宿主机 gcc 和固定的 CFLAGS
+    # 对 Blender 来说，通常需要支持动态库，但 jbigkit 默认只产出 .a
+    # 我们通过命令行覆盖的方式处理，这里主要做目录准备
+    mkdir -p "$builddir-$ARCH-build/install"
+}
+
+# ============================================================================
+# build() - 核心修复：注入鸿蒙 Clang 参数
+# ============================================================================
+build() {
+    cd "$builddir-$ARCH-build" || return 1
+    
+    # 定义鸿蒙交叉编译器路径
+    local clang="${OHOS_SDK}/native/llvm/bin/clang"
+    local target="aarch64-linux-ohos"
+    
+    # 构造能够生成 PIC（位置无关代码）的编译参数，以便后续合并到共享库或被 Blender 使用
+    local common_cflags="--target=$target -fPIC -O2"
+    
+    echo "[jbigkit] Compiling with $target Clang..." | tee -a "$buildlog"
+    
+    # 直接调用 make，通过变量注入覆盖 Makefile 里的 CC 和 CFLAGS
+    # 注意：jbigkit 编译分为两个目录 libjbig 和 pbmtools
+    $MAKE -C libjbig \
+        CC="$clang" \
+        CFLAGS="$common_cflags" \
+        >> "$buildlog" 2>&1
+    
+    local ret=$?
+    if [ $ret -ne 0 ]; then return $ret; fi
+
+    # 如果你需要命令行工具（可选），再编译 pbmtools
+    $MAKE -C pbmtools \
+        CC="$clang" \
+        CFLAGS="$common_cflags" \
+        >> "$buildlog" 2>&1
+
+    cd "$OLDPWD"
+    return $ret
+}
+
+# ============================================================================
+# package() - 手动安装
+# ============================================================================
+package() {
+    local src_dir="$builddir-$ARCH-build"
+    local install_dir="${LYCIUM_ROOT}/usr/${pkgname}/${ARCH}"
+    
+    echo "[jbigkit] Installing to $install_dir..." >> "$buildlog"
+    
+    mkdir -p "$install_dir/lib"
+    mkdir -p "$install_dir/include"
+    mkdir -p "$install_dir/bin"
+    
+    # 安装库文件 (.a)
+    cp "$src_dir/libjbig"/*.a "$install_dir/lib/"
+    
+    # 安装头文件
+    cp "$src_dir/libjbig"/*.h "$install_dir/include/"
+    
+    # 安装工具文件 (Blender 可能不需要，但通常保留)
+    cp "$src_dir/pbmtools/jbgtopbm" "$install_dir/bin/"
+    cp "$src_dir/pbmtools/pbmtojbg" "$install_dir/bin/"
+    
+    # 检查产物
+    if [ ! -f "$install_dir/lib/libjbig.a" ]; then
+        echo "[jbigkit] ERROR: Build failed, libjbig.a not found" >> "$buildlog"
+        return 1
+    fi
+    
+    return 0
+}
+
+# ============================================================================
+# check()
+# ============================================================================
+check() {
+    echo "Check skipped for cross-compilation"
+    return 0
+}
+
+# ============================================================================
+# cleanbuild()
+# ============================================================================
+cleanbuild() {
+    rm -rf "$builddir" "$builddir-arm64-v8a-build"
+}

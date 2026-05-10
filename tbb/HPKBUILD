@@ -1,0 +1,169 @@
+#!/bin/bash
+# -----------------------------------------------------------------------------
+# oneTBB HPKBUILD - OpenHarmony 鸿蒙适配
+# -----------------------------------------------------------------------------
+pkgname=oneTBB
+pkgver=2021.11.0
+pkgdesc="oneAPI Threading Building Blocks - A widely used C++ template library for task parallelism"
+url="https://github.com/oneapi-src/oneTBB"
+archs=("arm64-v8a")
+license=("Apache-2.0")
+depends=()
+makedepends=("cmake" "ninja")
+source="https://github.com/uxlfoundation/oneTBB/archive/refs/tags/v${pkgver}.tar.gz"
+autounpack=false
+downloadpackage=false
+buildtools="cmake"
+builddir=oneTBB-${pkgver}
+packagename=${builddir}.tar.gz
+
+# -----------------------------------------------------------------------------
+# prepare()：准备源码
+# -----------------------------------------------------------------------------
+prepare() {
+    echo "[TBB] Extracting source..."
+    
+    # 检查源文件是否存在
+    if [ ! -f "${pkgname}-${pkgver}.tar.gz" ]; then
+        echo "[TBB] Source not found. Downloading..."
+        wget "https://github.com/uxlfoundation/oneTBB/archive/refs/tags/v${pkgver}.tar.gz" \
+            -O "${pkgname}-${pkgver}.tar.gz" 2>&1 | tee -a "$buildlog"
+        if [ $? -ne 0 ]; then
+            echo "[TBB] Download failed!" >> "$buildlog"
+            return 1
+        fi
+    fi
+    
+    # 解压源码
+    tar -xzf "${pkgname}-${pkgver}.tar.gz" 2>&1 | tee -a "$buildlog"
+    if [ ! -d "$builddir" ]; then
+        echo "[TBB] ERROR: builddir not created after extraction" >> "$buildlog"
+        return 1
+    fi
+    
+    # 为当前架构创建独立构建目录
+    mkdir -p "$builddir/build-$ARCH"
+    
+    echo "[TBB] Prepare completed. builddir=$builddir, ARCH=$ARCH" >> "$buildlog"
+}
+
+# ============================================================================
+# build() - 编译
+# ============================================================================
+build() {
+    local build_dir="$builddir/build-$ARCH"
+    local install_dir="${LYCIUM_ROOT}/usr/${pkgname}/${ARCH}"
+    
+    echo "[TBB] Building for $ARCH..." | tee -a "$buildlog"
+    echo "[TBB] Build directory: $build_dir" >> "$buildlog"
+    echo "[TBB] Install prefix: $install_dir" >> "$buildlog"
+    
+    # 确保安装目录存在
+    mkdir -p "$install_dir"
+    
+    cd "$build_dir" || return 1
+    
+    # 调试信息
+    echo "[TBB] OHOS_SDK=$OHOS_SDK" >> "$buildlog"
+    echo "[TBB] ARCH=$ARCH" >> "$buildlog"
+    echo "[TBB] Toolchain file: $OHOS_SDK/native/build/cmake/ohos.toolchain.cmake" >> "$buildlog"
+    
+    # CMake 配置
+    cmake .. \
+        -G Ninja \
+        -DCMAKE_TOOLCHAIN_FILE="$OHOS_SDK/native/build/cmake/ohos.toolchain.cmake" \
+        -DCMAKE_C_COMPILER="$OHOS_SDK/native/llvm/bin/clang" \
+        -DCMAKE_CXX_COMPILER="$OHOS_SDK/native/llvm/bin/clang++" \
+        -DOHOS_ARCH="$ARCH" \
+        -DOHOS_PLATFORM=OHOS \
+        -DOHOS_STL=c++_shared \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$install_dir" \
+        -DTBB_TEST=OFF \
+        -DTBB_EXAMPLES=OFF \
+        -DTBB_STRICT=OFF \
+        -DBUILD_SHARED_LIBS=ON \
+        -DCMAKE_VERBOSE_MAKEFILE=ON \
+        >> "$buildlog" 2>&1
+    
+    local ret=$?
+    if [ $ret -ne 0 ]; then
+        echo "[TBB] ERROR: CMake configuration failed for $ARCH" >> "$buildlog"
+        return $ret
+    fi
+    
+    # 编译
+    echo "[TBB] Running ninja build..." >> "$buildlog"
+    ninja -j$(nproc) >> "$buildlog" 2>&1
+    ret=$?
+    if [ $ret -ne 0 ]; then
+        echo "[TBB] ERROR: Build failed for $ARCH" >> "$buildlog"
+        return $ret
+    fi
+    
+    echo "[TBB] Build completed successfully for $ARCH" >> "$buildlog"
+    cd "$OLDPWD"
+    return 0
+}
+
+# ============================================================================
+# package() - 安装编译产物
+# ============================================================================
+package() {
+    local build_dir="$builddir/build-$ARCH"
+    local install_dir="${LYCIUM_ROOT}/usr/${pkgname}/${ARCH}"
+    
+    echo "[TBB] Installing to $install_dir..." >> "$buildlog"
+    
+    cd "$build_dir" || return 1
+    
+    # 使用 ninja install
+    ninja install >> "$buildlog" 2>&1
+    local ret=$?
+    
+    if [ $ret -ne 0 ]; then
+        echo "[TBB] ERROR: Install failed for $ARCH" >> "$buildlog"
+        return $ret
+    fi
+    
+    # 验证关键文件
+    if [ ! -f "$install_dir/lib/libtbb.so" ]; then
+        echo "[TBB] ERROR: libtbb.so not found in $install_dir/lib" >> "$buildlog"
+        return 1
+    fi
+    
+    if [ ! -f "$install_dir/include/tbb/tbb.h" ]; then
+        echo "[TBB] ERROR: tbb.h not found in $install_dir/include" >> "$buildlog"
+        return 1
+    fi
+    
+    echo "[TBB] Package verification passed for $ARCH" >> "$buildlog"
+    echo "[TBB] Install directory contents:" >> "$buildlog"
+    ls -la "$install_dir/" >> "$buildlog"
+    
+    return 0
+}
+
+# ============================================================================
+# archive() - 打包（可选）
+# ============================================================================
+archive() {
+    echo "[TBB] Archive step (skipped)" >> "$buildlog"
+    return 0
+}
+
+# ============================================================================
+# check() - 验证
+# ============================================================================
+check() {
+    echo "skipped!"
+    return 0
+}
+
+# ============================================================================
+# cleanbuild() - 清理
+# ============================================================================
+cleanbuild() {
+    echo "[TBB] Cleaning build artifacts..." >> "$buildlog"
+    rm -rf "$builddir"
+}

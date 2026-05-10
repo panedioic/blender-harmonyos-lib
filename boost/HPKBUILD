@@ -1,0 +1,131 @@
+#!/bin/bash
+# -----------------------------------------------------------------------------
+# Boost HPKBUILD - 为鸿蒙交叉编译适配 (Blender 核心依赖)
+# -----------------------------------------------------------------------------
+pkgname=boost
+pkgver=1.81.0
+pkgdesc="Boost provides free peer-reviewed portable C++ source libraries"
+url="https://www.boost.org/"
+archs=("arm64-v8a")
+license=("BSL-1.0")
+depends=()
+makedepends=()
+
+source="https://archives.boost.io/release/${pkgver}/source/${pkgname}_1_81_0.tar.gz"
+autounpack=true
+downloadpackage=true
+buildtools="b2"
+
+builddir=${pkgname}_1_81_0
+packagename=${builddir}.tar.gz
+
+# -----------------------------------------------------------------------------
+# prepare() - 配置 Boost 构建引擎
+# -----------------------------------------------------------------------------
+prepare() {
+    echo "[Boost] Preparing source for $ARCH..."
+    rm -rf "$builddir-$ARCH-build"
+    cp -rf "$builddir" "$builddir-$ARCH-build"
+    
+    cd "$builddir-$ARCH-build" || return 1
+    
+    # 1. 运行 bootstrap 生成 b2 引擎
+    ./bootstrap.sh --with-toolset=gcc >> "$buildlog" 2>&1
+    
+    # 2. 生成 user-config.jam，这是 Boost 交叉编译最稳定的方式
+    # 不要用 sed 去改 project-config.jam，而是直接创建一个配置
+    local clang="${OHOS_SDK}/native/llvm/bin/clang++"
+    local target="aarch64-linux-ohos"
+    
+    cat > user-config.jam <<EOF
+using gcc : ohos : $clang : 
+    <compileflags>--target=$target 
+    <compileflags>--sysroot=$OHOS_SDK/native/sysroot 
+    <compileflags>-D__MUSL__ 
+    <linkflags>--target=$target 
+    <linkflags>--sysroot=$OHOS_SDK/native/sysroot 
+;
+EOF
+    echo "[Boost] user-config.jam created." >> "$buildlog"
+    
+    cd "$OLDPWD"
+}
+
+# ============================================================================
+# build() - 执行编译
+# ============================================================================
+build() {
+    cd "$builddir-$ARCH-build" || return 1
+    
+    echo "[Boost] Building $ARCH..." | tee -a "$buildlog"
+    
+    # 执行 b2 编译
+    # --user-config: 使用自定义补丁
+    # toolset=gcc-ohos: 对应 user-config.jam 里的配置
+    # --without-libraries: 跳过不支持的模块
+    # link=shared,static: Blender 通常需要动态库，最好两者都编译
+    ./b2 -j$(nproc) \
+        --user-config=user-config.jam \
+        toolset=gcc-ohos \
+        architecture=arm \
+        address-model=64 \
+        abi=aapcs \
+        binary-format=elf \
+        threading=multi \
+        variant=release \
+        link=shared,static \
+        --without-python \
+        --without-log \
+        --without-locale \
+        cxxflags="-fPIC -std=c++11" \
+        >> "$buildlog" 2>&1
+    
+    local ret=$?
+    cd "$OLDPWD"
+    return $ret
+}
+
+# ============================================================================
+# package() - 安装并清理产物
+# ============================================================================
+package() {
+    local build_path="$builddir-$ARCH-build"
+    local install_dir="${LYCIUM_ROOT}/usr/${pkgname}/${ARCH}"
+    
+    cd "$build_path" || return 1
+    
+    echo "[Boost] Installing to $install_dir..." >> "$buildlog"
+    
+    # 执行安装，手动指定 prefix 防止污染宿主机
+    ./b2 \
+        --user-config=user-config.jam \
+        toolset=gcc-ohos \
+        --prefix="$install_dir" \
+        --without-python \
+        --without-log \
+        --without-locale \
+        install >> "$buildlog" 2>&1
+    
+    # Blender 适配：确保 .so 文件没有被意外删除
+    # 原脚本删除了 .so，但 Blender 运行时链接通常需要动态库
+    # 如果磁盘空间紧张确需删除，请保留 libboost_filesystem.so 等关键核心库
+    
+    echo "[Boost] Package completed." >> "$buildlog"
+    cd "$OLDPWD"
+    return 0
+}
+
+# ============================================================================
+# check()
+# ============================================================================
+check() {
+    echo "Check skipped"
+    return 0
+}
+
+# ============================================================================
+# cleanbuild()
+# ============================================================================
+cleanbuild() {
+    rm -rf "$builddir" "$builddir-arm64-v8a-build"
+}

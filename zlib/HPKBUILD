@@ -1,0 +1,131 @@
+#!/bin/bash
+# -----------------------------------------------------------------------------
+# zlib HPKBUILD - 为鸿蒙交叉编译适配
+# -----------------------------------------------------------------------------
+pkgname=zlib
+pkgver=1.2.13
+pkgdesc="A massively sprightly lossless data-compression library"
+url="https://zlib.net/"
+archs=("arm64-v8a")
+license=("zlib License")
+depends=()
+makedepends=("cmake" "ninja")
+
+# 使用 Gitee 镜像以提高在国内环境的下载稳定性
+source="https://gitee.com/mirrors/zlib/repository/archive/v${pkgver}.zip"
+autounpack=true
+downloadpackage=true
+buildtools="cmake"
+builddir=zlib  # Gitee zip 解压后文件夹通常直接叫 zlib
+packagename=zlib-v${pkgver}.zip
+
+# -----------------------------------------------------------------------------
+# prepare()：准备源码和补丁
+# -----------------------------------------------------------------------------
+prepare() {
+    echo "[zlib] Preparing source..."
+    
+    # Gitee 的 zip 解压出来可能目录名不带版本号，这里做个兼容处理
+    if [ ! -d "$builddir" ]; then
+        # 尝试寻找解压后的目录名（gitee zip 常见特征）
+        local decoded_dir=$(ls -d zlib* | head -n 1)
+        if [ -n "$decoded_dir" ]; then
+            mv "$decoded_dir" "$builddir"
+        fi
+    fi
+
+    # 创建独立的构建目录
+    mkdir -p "$builddir/build-$ARCH"
+    
+    echo "[zlib] Prepare completed. ARCH=$ARCH" >> "$buildlog"
+}
+
+# ============================================================================
+# build() - 使用 CMake 替代 configure
+# ============================================================================
+build() {
+    local build_dir="$builddir/build-$ARCH"
+    local install_dir="${LYCIUM_ROOT}/usr/${pkgname}/${ARCH}"
+    
+    echo "[zlib] Building for $ARCH using CMake..." | tee -a "$buildlog"
+    
+    # 确保安装目录存在
+    mkdir -p "$install_dir"
+    
+    cd "$build_dir" || return 1
+    
+    # 使用 CMake 配合鸿蒙工具链文件，这比直接运行 ./configure 稳定得多
+    # zlib 的 CMakeLists 默认会处理鸿蒙的 clang 特性
+    cmake .. \
+        -G Ninja \
+        -DCMAKE_TOOLCHAIN_FILE="$OHOS_SDK/native/build/cmake/ohos.toolchain.cmake" \
+        -DOHOS_ARCH="$ARCH" \
+        -DOHOS_PLATFORM=OHOS \
+        -DOHOS_STL=c++_shared \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$install_dir" \
+        -DBUILD_SHARED_LIBS=ON \
+        >> "$buildlog" 2>&1
+    
+    local ret=$?
+    if [ $ret -ne 0 ]; then
+        echo "[zlib] ERROR: CMake configuration failed" >> "$buildlog"
+        return $ret
+    fi
+    
+    # 编译
+    ninja -j$(nproc) >> "$buildlog" 2>&1
+    ret=$?
+    
+    cd "$OLDPWD"
+    return $ret
+}
+
+# ============================================================================
+# package() - 安装编译产物
+# ============================================================================
+package() {
+    local build_dir="$builddir/build-$ARCH"
+    local install_dir="${LYCIUM_ROOT}/usr/${pkgname}/${ARCH}"
+    
+    echo "[zlib] Installing to $install_dir..." >> "$buildlog"
+    
+    cd "$build_dir" || return 1
+    
+    # 执行安装
+    ninja install >> "$buildlog" 2>&1
+    local ret=$?
+    
+    # 适配：有些 zlib 版本安装后库文件带版本号（如 libz.so.1.2.13）
+    # 为后续 openexr 等库寻找依赖方便，建议手动建立一个软链接（如果 cmake 没做的话）
+    if [ -f "$install_dir/lib/libz.so.${pkgver}" ] && [ ! -L "$install_dir/lib/libz.so" ]; then
+        ln -sf "libz.so.${pkgver}" "$install_dir/lib/libz.so"
+    fi
+    
+    cd "$OLDPWD"
+    return $ret
+}
+
+# ============================================================================
+# check() - 验证
+# ============================================================================
+check() {
+    local install_dir="${LYCIUM_ROOT}/usr/${pkgname}/${ARCH}"
+    echo "[zlib] Verifying for $ARCH..." >> "$buildlog"
+    
+    if [ -f "$install_dir/lib/libz.so" ] && [ -f "$install_dir/include/zlib.h" ]; then
+        echo "[zlib] Verification passed!" >> "$buildlog"
+        return 0
+    else
+        echo "[zlib] ERROR: Critical files missing in installation directory" >> "$buildlog"
+        return 1
+    fi
+}
+
+# ============================================================================
+# cleanbuild() - 清理
+# ============================================================================
+cleanbuild() {
+    echo "[zlib] Cleaning..."
+    rm -rf "$builddir"
+}

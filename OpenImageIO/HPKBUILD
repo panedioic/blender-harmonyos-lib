@@ -1,0 +1,229 @@
+#!/bin/bash
+# -----------------------------------------------------------------------------
+# OpenImageIO HPKBUILD - OpenHarmony 鸿蒙适配 (for Blender)
+# 版本: 2.5.11.0
+# 方案: B (强制完全禁用 std::filesystem，降级使用 Boost.Filesystem)
+# -----------------------------------------------------------------------------
+pkgname=openimageio
+pkgver=2.5.11.0
+pkgdesc="OpenImageIO - A library for reading/writing images, required by Blender"
+url="https://github.com/AcademySoftwareFoundation/OpenImageIO"
+archs=("arm64-v8a")
+license=("Apache-2.0")
+# 确保 buildlog 有默认值，防止清理时报错
+buildlog="${buildlog:-/tmp/${pkgname}_build.log}"
+depends=("zlib" "libjpeg-turbo" "libpng" "libtiff" "Imath" "openexr" "boost" "fmt" "oneTBB")
+makedepends=("cmake" "ninja" "python3")
+source="https://github.com/AcademySoftwareFoundation/OpenImageIO/archive/refs/tags/v${pkgver}.tar.gz"
+autounpack=false
+downloadpackage=false
+buildtools="cmake"
+builddir=OpenImageIO-${pkgver}
+packagename=${builddir}.tar.gz
+# =============================================================================
+# prepare()：下载 + 解压 + 少量 musl 补丁
+# =============================================================================
+prepare() {
+    echo "[OIIO] ========== PREPARE PHASE ==========" | tee -a "$buildlog"
+    echo "[OIIO] Extracting source..." | tee -a "$buildlog"
+    if [ ! -f "${pkgname}-${pkgver}.tar.gz" ]; then
+        wget "$source" -O "${pkgname}-${pkgver}.tar.gz" 2>&1 | tee -a "$buildlog"
+        if [ $? -ne 0 ]; then
+            echo "[OIIO] ERROR: Download failed!" >> "$buildlog"
+            return 1
+        fi
+    fi
+    tar -xzf "${pkgname}-${pkgver}.tar.gz" 2>&1 | tee -a "$buildlog"
+    if [ ! -d "$builddir" ]; then
+        echo "[OIIO] ERROR: builddir not created" >> "$buildlog"
+        return 1
+    fi
+    # 1. 移除鸿蒙 musl 不支持的 sys/sysctl.h
+    if [ -f "$builddir/src/libutil/strutil.cpp" ]; then
+        sed -i 's|#include <sys/sysctl.h>|// #include <sys/sysctl.h>|' "$builddir/src/libutil/strutil.cpp"
+    fi
+    # 2. 移除鸿蒙 musl 默认不支持的 glibc backtrace
+    find "$builddir/src" -type f \( -name "*.cpp" -o -name "*.h" \) -exec grep -l "backtrace" {} + | while read file; do
+        sed -i 's|#include <execinfo.h>|// #include <execinfo.h>|' "$file" 2>/dev/null || true
+    done
+    mkdir -p "$builddir/build-$ARCH"
+    echo "[OIIO] Prepare completed." >> "$buildlog"
+    return 0
+}
+# =============================================================================
+# build()：CMake 配置 + 编译 (采用方案 B)
+# =============================================================================
+build() {
+    local build_dir="$builddir/build-$ARCH"
+    local install_dir="${LYCIUM_ROOT}/usr/${pkgname}/${ARCH}"
+    local DEPS_ROOT="${LYCIUM_ROOT}/usr"
+    
+    # 抽取常用依赖路径
+    local ZLIB_ROOT="${DEPS_ROOT}/zlib/${ARCH}"
+    local JPEG_ROOT="${DEPS_ROOT}/libjpeg-turbo/${ARCH}"
+    local PNG_ROOT="${DEPS_ROOT}/libpng/${ARCH}"
+    local TIFF_ROOT="${DEPS_ROOT}/libtiff/${ARCH}"
+    local IMATH_ROOT="${DEPS_ROOT}/imath/${ARCH}"
+    local OPENEXR_ROOT="${DEPS_ROOT}/openexr/${ARCH}"
+    local BOOST_ROOT="${DEPS_ROOT}/boost/${ARCH}"
+    local FMT_ROOT="${DEPS_ROOT}/fmt/${ARCH}"
+    local TBB_ROOT="${DEPS_ROOT}/oneTBB/${ARCH}"
+    mkdir -p "$install_dir"
+    cd "$build_dir" || return 1
+    echo "[OIIO] ========== BUILD PHASE ==========" | tee -a "$buildlog"
+    cmake .. \
+        -G Ninja \
+        -DCMAKE_TOOLCHAIN_FILE="$OHOS_SDK/native/build/cmake/ohos.toolchain.cmake" \
+        -DCMAKE_C_COMPILER="$OHOS_SDK/native/llvm/bin/clang" \
+        -DCMAKE_CXX_COMPILER="$OHOS_SDK/native/llvm/bin/clang++" \
+        -DOHOS_ARCH="$ARCH" \
+        -DOHOS_PLATFORM=OHOS \
+        -DOHOS_STL=c++_shared \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$install_dir" \
+        -DBUILD_SHARED_LIBS=ON \
+        \
+        `# === 🌟 方案 B 核心：全面禁用 std::filesystem ===` \
+        -DUSE_STD_FILESYSTEM=OFF \
+        -DCMAKE_CXX_STANDARD=14 \
+        \
+        `# === 依赖路径 (必须非常显式) ===` \
+        -DCMAKE_PREFIX_PATH="${ZLIB_ROOT};${JPEG_ROOT};${PNG_ROOT};${TIFF_ROOT};${IMATH_ROOT};${OPENEXR_ROOT};${BOOST_ROOT};${FMT_ROOT};${TBB_ROOT}" \
+        `# === 解除鸿蒙 Toolchain 对搜索路径的严格封锁 (极其关键！) ===` \
+        -DCMAKE_FIND_ROOT_PATH="${DEPS_ROOT}" \
+        -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=BOTH \
+        -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=BOTH \
+        -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH \
+        -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH \
+        -DZLIB_ROOT="${ZLIB_ROOT}" \
+        -DJPEG_ROOT="${JPEG_ROOT}" \
+        -DImath_ROOT="${IMATH_ROOT}" \
+        -DOpenEXR_ROOT="${OPENEXR_ROOT}" \
+        -DBOOST_ROOT="${BOOST_ROOT}" \
+        `# === Boost 暴力注入 (彻底绕过 FindBoost 探测逻辑) ===` \
+        -DBoost_DEBUG=ON \
+        -DBoost_NO_SYSTEM_PATHS=ON \
+        -DBoost_NO_BOOST_CMAKE=ON \
+        -DBoost_USE_STATIC_LIBS=OFF \
+        -DBoost_USE_MULTITHREADED=ON \
+        -DBoost_INCLUDE_DIR="${BOOST_ROOT}/include" \
+        -DBOOST_LIBRARYDIR="${BOOST_ROOT}/lib" \
+        -DBoost_SYSTEM_LIBRARY_RELEASE="${BOOST_ROOT}/lib/libboost_system.so" \
+        -DBoost_SYSTEM_LIBRARY_DEBUG="${BOOST_ROOT}/lib/libboost_system.so" \
+        -DBoost_FILESYSTEM_LIBRARY_RELEASE="${BOOST_ROOT}/lib/libboost_filesystem.so" \
+        -DBoost_FILESYSTEM_LIBRARY_DEBUG="${BOOST_ROOT}/lib/libboost_filesystem.so" \
+        -DBoost_THREAD_LIBRARY_RELEASE="${BOOST_ROOT}/lib/libboost_thread.so" \
+        -DBoost_THREAD_LIBRARY_DEBUG="${BOOST_ROOT}/lib/libboost_thread.so" \
+        -DBoost_ATOMIC_LIBRARY_RELEASE="${BOOST_ROOT}/lib/libboost_atomic.so" \
+        -DBoost_ATOMIC_LIBRARY_DEBUG="${BOOST_ROOT}/lib/libboost_atomic.so" \
+        \
+        `# === Boost 专用强制设定 ===` \
+        -DBoost_NO_SYSTEM_PATHS=ON \
+        -DBoost_NO_BOOST_CMAKE=ON \
+        -DBoost_USE_STATIC_LIBS=OFF \
+        -DBoost_USE_MULTITHREADED=ON \
+        \
+        `# === 基础 CXX Flags ===` \
+        -DCMAKE_CXX_FLAGS="-Wno-error -D_LARGEFILE64_SOURCE -fPIC" \
+        \
+        `# === 裁剪不必要的功能模块 ===` \
+        -DOIIO_BUILD_TESTS=OFF \
+        -DOIIO_BUILD_TOOLS=OFF \
+        -DBUILD_DOCS=OFF \
+        -DINSTALL_DOCS=OFF \
+        -DUSE_PYTHON=OFF \
+        -DUSE_QT=OFF \
+        -DUSE_OPENCV=OFF \
+        -DUSE_FFMPEG=OFF \
+        -DUSE_FIELD3D=OFF \
+        -DUSE_OPENVDB=OFF \
+        -DUSE_PTEX=OFF \
+        -DUSE_FREETYPE=OFF \
+        -DUSE_DCMTK=OFF \
+        -DUSE_GIF=OFF \
+        -DUSE_HEIF=OFF \
+        -DUSE_LIBRAW=OFF \
+        -DUSE_OPENJPEG=OFF \
+        -DUSE_WEBP=OFF \
+        \
+        -DUSE_OPENEXR=ON \
+        -DUSE_TBB=ON \
+        -DINTERNALIZE_FMT=OFF \
+        -DSTOP_ON_WARNING=OFF \
+        -DBUILD_MISSING_DEPS=OFF \
+        -DCMAKE_VERBOSE_MAKEFILE=ON \
+        >> "$buildlog" 2>&1
+    local ret=$?
+    if [ $ret -ne 0 ]; then
+        echo "[OIIO] ERROR: CMake configuration failed." >> "$buildlog"
+        return $ret
+    fi
+    ninja -j$(nproc) >> "$buildlog" 2>&1
+    ret=$?
+    if [ $ret -ne 0 ]; then
+        echo "[OIIO] ERROR: Build failed." >> "$buildlog"
+        return $ret
+    fi
+    echo "[OIIO] Build completed successfully." >> "$buildlog"
+    cd "$OLDPWD"
+    return 0
+}
+# =============================================================================
+# package()：安装
+# =============================================================================
+package() {
+    local build_dir="$builddir/build-$ARCH"
+    local install_dir="${LYCIUM_ROOT}/usr/${pkgname}/${ARCH}"
+    cd "$build_dir" || return 1
+    ninja install >> "$buildlog" 2>&1
+    return 0
+}
+# =============================================================================
+# check()：验证交叉编译产物
+# =============================================================================
+check() {
+    local install_dir="${LYCIUM_ROOT}/usr/${pkgname}/${ARCH}"
+    local log="${pkgname}-${ARCH}-lycium_build.log"
+
+    echo "[OIIO] ========== CHECK PHASE =========="
+    echo "[OIIO] Checking install_dir: $install_dir"
+    
+    # 打印安装目录层级，方便排错时在日志里一目了然
+    ls -la "$install_dir" >> "$log" || true
+
+    # 1. 验证 .so 文件是否存在
+    if [ ! -f "$install_dir/lib/libOpenImageIO.so" ]; then
+        echo "[OIIO] ERROR: libOpenImageIO.so NOT_FOUND in $install_dir/lib" >> "$log"
+        # 顺便找找是不是躲在 lib64 里了
+        if [ -d "$install_dir/lib64" ]; then
+             echo "[OIIO] WAIT! I found a lib64 directory! Listing contents:" >> "$log"
+             ls -la "$install_dir/lib64" >> "$log"
+        fi
+        return 1
+    fi
+
+    # 2. 验证架构是否正确
+    echo "[OIIO] Found library. Checking architecture..." >> "$log"
+    file "$install_dir/lib/libOpenImageIO.so" >> "$log"
+    
+    # -i 忽略大小写，为了防止 ARM aarch64 / ARM64 这种关键字匹配漏掉
+    if ! file "$install_dir/lib/libOpenImageIO.so" | grep -q -i "aarch64"; then
+        echo "[OIIO] ERROR: Architecture is not aarch64!" >> "$log"
+        return 1
+    fi
+
+    echo "[OIIO] Check passed successfully!" >> "$log"
+    return 0
+}
+
+# =============================================================================
+# cleanbuild()：清理构建产物
+# =============================================================================
+cleanbuild() {
+    buildlog="${pkgname}-${ARCH}-lycium_build.log"
+    ls -l ${LYCIUM_ROOT}/usr/boost/arm64-v8a/lib/libboost_filesystem.so
+    echo "$buildlog"
+    echo "[OIIO] Cleaning build artifacts..." >> "$buildlog"
+    rm -rf "$builddir"
+    echo "[OIIO] Clean completed." >> "$buildlog"
+}

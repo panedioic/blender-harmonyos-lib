@@ -1,0 +1,109 @@
+#!/bin/bash
+# -----------------------------------------------------------------------------
+# xz (lzma) HPKBUILD - 为鸿蒙交叉编译适配
+# -----------------------------------------------------------------------------
+pkgname=xz
+pkgver=5.4.1
+pkgdesc="Free general-purpose data compression software with a high compression ratio"
+url="https://tukaani.org/xz"
+archs=("arm64-v8a")
+license=("Public Domain" "LGPL-2.1" "GPL-2.0" "GPL-3.0")
+depends=()
+makedepends=("cmake" "ninja")
+
+# 使用 Gitee 镜像
+source="https://gitee.com/lycium_pkg_mirror/xz/repository/archive/v${pkgver}.zip"
+autounpack=true
+downloadpackage=true
+buildtools="cmake"
+builddir=xz
+packagename=xz-v${pkgver}.zip
+
+# -----------------------------------------------------------------------------
+# prepare()
+# -----------------------------------------------------------------------------
+prepare() {
+    echo "[xz] Preparing source..."
+    # 自动重命名解压目录
+    if [ ! -d "$builddir" ]; then
+        local decoded_dir=$(ls -d xz* | head -n 1)
+        [ -n "$decoded_dir" ] && mv "$decoded_dir" "$builddir"
+    fi
+
+    mkdir -p "$builddir/build-$ARCH"
+    echo "[xz] Prepare completed. ARCH=$ARCH" >> "$buildlog"
+}
+
+# ============================================================================
+# build()
+# ============================================================================
+build() {
+    local build_dir="$builddir/build-$ARCH"
+    local install_dir="${LYCIUM_ROOT}/usr/${pkgname}/${ARCH}"
+    
+    # 彻底清理历史缓存，解决 ninja 冲突
+    rm -rf "$build_dir"
+    mkdir -p "$build_dir"
+    cd "$build_dir" || return 1
+    
+    # 增加 -DENABLE_SMALL=ON (减小体积) 并禁用所有非库文件产物
+    cmake .. \
+        -G Ninja \
+        -DCMAKE_TOOLCHAIN_FILE="$OHOS_SDK/native/build/cmake/ohos.toolchain.cmake" \
+        -DOHOS_ARCH="$ARCH" \
+        -DOHOS_PLATFORM=OHOS \
+        -DOHOS_STL=c++_shared \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$install_dir" \
+        -DBUILD_SHARED_LIBS=ON \
+        -DXZ_TOOL=OFF \
+        -DXZDEC=OFF \
+        -DLZMADEC=OFF \
+        -DLZMAINFO=OFF \
+        -DLZMADEV=OFF \
+        -DENABLE_THREADS=ON \
+        -DBUILD_TESTING=OFF \
+        -DCREATE_XZ_SYMLINKS=OFF \
+        -DCREATE_LZMA_SYMLINKS=OFF \
+        >> "$buildlog" 2>&1
+    
+    ninja -j$(nproc) >> "$buildlog" 2>&1
+    cd "$OLDPWD"
+    return $?
+}
+
+# ============================================================================
+# package()
+# ============================================================================
+package() {
+    local build_dir="$builddir/build-$ARCH"
+    cd "$build_dir" || return 1
+    
+    ninja install >> "$buildlog" 2>&1
+    local ret=$?
+    
+    # 验证关键产物是否存在
+    local install_dir="${LYCIUM_ROOT}/usr/${pkgname}/${ARCH}"
+    if [ ! -f "$install_dir/lib/liblzma.so" ]; then
+        echo "[xz] ERROR: liblzma.so not found!" >> "$buildlog"
+        return 1
+    fi
+
+    cd "$OLDPWD"
+    return $ret
+}
+
+# ============================================================================
+# check()
+# ============================================================================
+check() {
+    echo "[xz] Skipping runtime checks for cross-compilation"
+    return 0
+}
+
+# ============================================================================
+# cleanbuild()
+# ============================================================================
+cleanbuild() {
+    rm -rf "$builddir"
+}

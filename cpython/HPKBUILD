@@ -1,0 +1,177 @@
+pkgname=cpython_3.11.11
+pkgver=3.11.11
+pkgrel=0
+pkgdesc=""
+url="https://www.python.org/"
+archs=("arm64-v8a") # armeabi-v7a版本编译有问题，只能编译64位的 
+license=("MIT")
+depends=("ncurses" "bzip2" "gdbm" "gettext" "libffi" "libuuid" "openssl_1_1_1w" "readline" "sqlite" "tcl" "xz" "zlib" "zlib_1_3_1")
+
+makedepends=()
+
+source="https://codeload.github.com/python/cpython/zip/refs/tags/v3.11.11"
+
+autounpack=true 
+downloadpackage=true 
+buildtools="configure"
+
+builddir=cpython-$pkgver
+packagename=$builddir.zip 
+patchflag=true
+
+source envset.sh
+host=
+prepare() {
+    rm -rf $builddir-$ARCH-build # 重复编译的时候删除上一次编译的目录
+    cp -arf $builddir $builddir-$ARCH-build # 创建cpython-3.11.11-arm64-v8a-build和cpython-3.11.11-armeabi-v7a-build
+
+    if [ $ARCH == "armeabi-v7a" ]
+    then
+        host=arm-linux-gnueabi # 编译arm32的cpython的abi是arm-linux-gnueabi
+        export AS=${OHOS_SDK}/native/llvm/bin/llvm-as
+        export CC="${OHOS_SDK}/native/llvm/bin/clang --target=arm-linux-ohos"
+        export CXX="${OHOS_SDK}/native/llvm/bin/clang++ --target=arm-linux-ohos"
+        export LD=${OHOS_SDK}/native/llvm/bin/ld.lld
+        export STRIP=${OHOS_SDK}/native/llvm/bin/llvm-strip
+        export RANLIB=${OHOS_SDK}/native/llvm/bin/llvm-ranlib
+        export OBJDUMP=${OHOS_SDK}/native/llvm/bin/llvm-objdump
+        export OBJCOPY=${OHOS_SDK}/native/llvm/bin/llvm-objcopy
+        export NM=${OHOS_SDK}/native/llvm/bin/llvm-nm
+        export AR=${OHOS_SDK}/native/llvm/bin/llvm-ar
+        export CFLAGS="-fPIC -march=armv7a -D__MUSL__=1"
+        export CXXFLAGS="-fPIC -march=armv7a -D__MUSL__=1"
+        export READELF=${OHOS_SDK}/native/llvm/bin/llvm-readelf
+        export LLVM_PROFDATA=${OHOS_SDK}/native/llvm/bin/llvm-profdata
+    elif [ $ARCH == "arm64-v8a" ]
+    then
+
+        host=aarch64-linux-gnu # 编译arm64的cpython的abi是aarch64-linux-gnu
+        export AS=${OHOS_SDK}/native/llvm/bin/llvm-as
+        export CC="${OHOS_SDK}/native/llvm/bin/clang --target=aarch64-linux-ohos"
+        export CXX="${OHOS_SDK}/native/llvm/bin/clang++ --target=aarch64-linux-ohos"
+        export LD=${OHOS_SDK}/native/llvm/bin/ld.lld
+        export STRIP=${OHOS_SDK}/native/llvm/bin/llvm-strip
+        export RANLIB=${OHOS_SDK}/native/llvm/bin/llvm-ranlib
+        export OBJDUMP=${OHOS_SDK}/native/llvm/bin/llvm-objdump
+        export OBJCOPY=${OHOS_SDK}/native/llvm/bin/llvm-objcopy
+        export NM=${OHOS_SDK}/native/llvm/bin/llvm-nm
+        export AR=${OHOS_SDK}/native/llvm/bin/llvm-ar
+        export CFLAGS="-fPIC -D__MUSL__=1"
+        export CXXFLAGS="-fPIC -D__MUSL__=1"
+        export READELF=${OHOS_SDK}/native/llvm/bin/llvm-readelf
+        export LLVM_PROFDATA=${OHOS_SDK}/native/llvm/bin/llvm-profdata
+    else
+        echo "${ARCH} not support"
+	return -1
+    fi
+}
+
+build() {
+    if [ $ARCH == "arm64-v8a" ]
+    then
+        cd $builddir-$ARCH-build
+        # 打补丁
+        pwd
+        echo `pwd`/../cpython3.11.11_oh_arm64-v8a.patch
+        echo /home/suwan/tpc_c_cplusplus/thirdparty/cpython/cpython3.11.11_oh_arm64-v8a.patch 
+        #             cpython3.11.11_oh_arm64-v8a.patch 
+        # /home/suwan/tpc_c_cplusplus/thirdparty/cpython/cpython3.11.11_oh_arm64-v8a.patch 
+        patch -p1 < /home/suwan/tpc_c_cplusplus/thirdparty/cpython/cpython3.11.11_oh_arm64-v8a.patch  
+        ./configure "$@" --host=$host --target=$host --build=x86_64-pc-linux-gnu -with-build-python=/home/suwan/.pyenv/versions/3.11.11/bin/python3 --disable-ipv6 ac_cv_file__dev_ptmx=no ac_cv_file__dev_ptc=no \
+                        CFLAGS="-Wno-uninitialized -Wno-deprecated-declarations -Wno-unreachable-code -Wno-implicit-const-int-float-conversion -Wno-sign-compare -Wno-int-to-pointer-cast -Wno-implicit-function-declaration -Wno-int-conversion" \
+                        LDFLAGS="-L$LYCIUM_ROOT/usr/readline/arm64-v8a/lib -L$LYCIUM_ROOT/usr/tcl/arm64-v8a/lib -L$LYCIUM_ROOT/usr/xz/arm64-v8a/lib -L$LYCIUM_ROOT/usr/libuuid/arm64-v8a/lib -L$LYCIUM_ROOT/usr/zlib/arm64-v8a/lib -L$LYCIUM_ROOT/usr/openssl_1_1_1w/arm64-v8a/lib -L$LYCIUM_ROOT/usr/gdbm/arm64-v8a/lib -L$LYCIUM_ROOT/usr/bzip2/arm64-v8a/lib -L$LYCIUM_ROOT/usr/libffi/arm64-v8a/lib -L$LYCIUM_ROOT/usr/sqlite/arm64-v8a/lib -L$LYCIUM_ROOT/usr/gettext/arm64-v8a/lib" \
+                        CPPFLAGS="-I$LYCIUM_ROOT/usr/readline/arm64-v8a/include -I$LYCIUM_ROOT/usr/tcl/arm64-v8a/include -I$LYCIUM_ROOT/usr/libffi/arm64-v8a/include -I$LYCIUM_ROOT/usr/zlib/arm64-v8a/include -I$LYCIUM_ROOT/usr/openssl_1_1_1w/arm64-v8a/include -I$LYCIUM_ROOT/usr/gdbm/arm64-v8a/include -I$LYCIUM_ROOT/usr/bzip2/arm64-v8a/include -I$LYCIUM_ROOT/usr/sqlite/arm64-v8a/include -I$LYCIUM_ROOT/usr/gettext/arm64-v8a/include -I$LYCIUM_ROOT/usr/libuuid/arm64-v8a/include -I$LYCIUM_ROOT/usr/xz/arm64-v8a/include" \
+                        --with-openssl=$LYCIUM_ROOT/usr/openssl_1_1_1w/arm64-v8a \
+                        --with-readline \
+                        LIBREADLINE_CFLAGS="-I$LYCIUM_ROOT/usr/readline/arm64-v8a/include" \
+                        LIBREADLINE_LIBS="-L$LYCIUM_ROOT/usr/readline/arm64-v8a/lib" \
+                        --with-curses \
+                        CURSES_CFLAGS="-I$LYCIUM_ROOT/usr/ncurses/arm64-v8a/include -I$LYCIUM_ROOT/usr/ncurses/arm64-v8a/include/ncursesw  -DHAVE_NCURSESW_NCURSES_H -D_XOPEN_SOURCE_EXTENDED -DNCURSES_WIDECHAR" \
+                        CURSES_LIBS="-L$LYCIUM_ROOT/usr/ncurses/arm64-v8a/lib" 
+        # 自动获取机器线程数（逻辑CPU核心数）
+        THREADS=$(nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 4)
+
+        cat > Modules/Setup.local << 'EOF'
+# 强制静态编译，避免鸿蒙平台 dlopen lib-dynload/*.so 失败
+# 数学
+math mathmodule.c
+cmath cmathmodule.c
+# 基础数据结构
+array arraymodule.c
+_bisect _bisectmodule.c
+_heapq _heapqmodule.c
+_collections _collectionsmodule.c
+_operator _operator.c
+_functools _functoolsmodule.c
+itertools itertoolsmodule.c
+# 序列化/编码
+_struct _struct.c
+binascii binascii.c
+_json _json.c
+_csv _csv.c
+_pickle _pickle.c
+# 随机数/统计
+_random _randommodule.c
+_statistics _statisticsmodule.c
+# 时间/时区
+_datetime _datetimemodule.c
+_zoneinfo _zoneinfo.c
+# 字符串/Unicode
+unicodedata unicodedata.c
+_typing _typingmodule.c
+# IO/网络
+select selectmodule.c
+_socket socketmodule.c
+mmap mmapmodule.c
+# 异步
+_asyncio _asynciomodule.c
+_contextvars _contextvarsmodule.c
+_queue _queuemodule.c
+# 哈希
+_md5 md5module.c
+_sha1 sha1module.c
+_sha256 sha256module.c
+_sha512 sha512module.c
+_sha3 _sha3/sha3module.c
+_blake2 _blake2/blake2module.c _blake2/blake2b_impl.c _blake2/blake2s_impl.c
+# 压缩
+zlib zlibmodule.c -lz
+# XML
+# _elementtree _elementtree.c
+# pyexpat pyexpat.c
+# 其他
+_opcode _opcode.c
+_lsprof _lsprof.c rotatingtree.c
+_abc _abc.c
+_stat _stat.c
+_weakref _weakref.c
+EOF
+    echo "[Setup.local] written to $(pwd)/Modules/Setup.local"
+
+        make -j ${THREADS} 
+        make install prefix=/home/suwan/tpc_c_cplusplus/lycium/usr/cpython_3.11.11/install # 安装python到指定路径(必需)
+    else
+        echo "${ARCH} not support"
+	return -1
+    fi
+
+    ret=$?  
+    cd $OLDPWD
+    return $ret
+}
+
+package() {
+    cd $builddir-$ARCH-build
+    $MAKE install >> $buildlog 2>&1
+    cd $OLDPWD
+}
+
+check() {
+    echo "The test must be on an OpenHarmony device!"
+    # TODO
+}
+
+# 清理环境
+cleanbuild() {
+    rm -rf ${PWD}/$builddir #${PWD}/$packagename
+}

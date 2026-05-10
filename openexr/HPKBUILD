@@ -1,0 +1,136 @@
+#!/bin/bash
+# -----------------------------------------------------------------------------
+# OpenEXR HPKBUILD - 为鸿蒙交叉编译适配 (Blender 依赖项)
+# -----------------------------------------------------------------------------
+pkgname=openexr
+pkgver=3.2.4
+pkgdesc="OpenEXR provides high dynamic-range (HDR) image file format"
+url="https://github.com/AcademySoftwareFoundation/openexr"
+archs=("arm64-v8a")
+license=("BSD-3-Clause")
+
+# 注意：OpenEXR 3.x 强依赖 Imath，通常还需要 zlib
+depends=("Imath" "zlib")
+makedepends=("cmake" "ninja")
+
+source="https://github.com/AcademySoftwareFoundation/openexr/archive/refs/tags/v${pkgver}.tar.gz"
+autounpack=false
+downloadpackage=false
+buildtools="cmake"
+builddir=openexr-${pkgver}
+packagename=${builddir}.tar.gz
+
+# -----------------------------------------------------------------------------
+# prepare()：准备源码和补丁
+# -----------------------------------------------------------------------------
+prepare() {
+    echo "[OpenEXR] Extracting source..."
+    if [ ! -f "${packagename}" ]; then
+        wget "$source" -O "${packagename}"
+    fi
+    tar -xzf "${packagename}"
+    
+    mkdir -p "$builddir/build-$ARCH"
+    return 0
+}
+
+# ============================================================================
+# build() - 核心编译逻辑
+# ============================================================================
+build() {
+    local install_dir="${LYCIUM_ROOT}/usr/${pkgname}/${ARCH}"
+    
+    # 获取依赖库的路径 (Imath 和 zlib 预先编译在 lycium 目录下)
+    local imath_dir="${LYCIUM_ROOT}/usr/imath/${ARCH}"
+    local zlib_dir="${LYCIUM_ROOT}/usr/zlib/${ARCH}"
+
+    cd "$builddir/build-$ARCH" || return 1
+
+    echo "Entering build dir..."
+    
+    # 针对鸿蒙的 CMake 配置
+    # 注意：一定要把依赖库的搜索路径传给 CMake
+    cmake .. \
+        -G Ninja \
+        -DCMAKE_TOOLCHAIN_FILE="$OHOS_SDK/native/build/cmake/ohos.toolchain.cmake" \
+        -DCMAKE_C_COMPILER="$OHOS_SDK/native/llvm/bin/clang" \
+        -DCMAKE_CXX_COMPILER="$OHOS_SDK/native/llvm/bin/clang++" \
+        -DOHOS_ARCH="$ARCH" \
+        -DOHOS_PLATFORM=OHOS \
+        -DOHOS_STL=c++_shared \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$install_dir" \
+        \
+        `# === 修复异常处理 ABI 不兼容问题 ===` \
+        -DCMAKE_CXX_FLAGS="-fPIC -fexceptions -frtti -funwind-tables -fno-omit-frame-pointer" \
+        -DCMAKE_C_FLAGS="-fPIC -funwind-tables -fno-omit-frame-pointer" \
+        -DCMAKE_SHARED_LINKER_FLAGS="--rtlib=compiler-rt -l:libunwind.a -lpthread" \
+        -DCMAKE_EXE_LINKER_FLAGS="--rtlib=compiler-rt -l:libunwind.a -lpthread" \
+        \
+        `# === 修复 NEEDED 路径硬编码 ===` \
+        -DCMAKE_BUILD_WITH_INSTALL_NAME_DIR=ON \
+        -DCMAKE_INSTALL_NAME_DIR="${install_dir}/lib" \
+        -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
+        -DCMAKE_SKIP_RPATH=ON \
+        -DCMAKE_SKIP_BUILD_RPATH=ON \
+        -DCMAKE_INSTALL_RPATH="" \
+        \
+        -DBUILD_SHARED_LIBS=ON \
+        -DOPENEXR_BUILD_TOOLS=OFF \
+        -DOPENEXR_INSTALL_EXAMPLES=OFF \
+        -DBUILD_TESTING=OFF \
+        \
+        -DImath_DIR="$imath_dir/lib/cmake/Imath" \
+        -DZLIB_ROOT="$zlib_dir" \
+        >> "$buildlog" 2>&1
+
+    echo "cmake -G finished!"
+
+    echo "====== ls command ======" >> "$buildlog" 2>&1
+    pwd >> "$buildlog" 2>&1
+    ls >> "$buildlog" 2>&1
+    echo "====== ls command end ======" >> "$buildlog" 2>&1
+    
+    ninja -j$(nproc) >> "$buildlog" 2>&1
+    cd "$OLDPWD"
+    return $?
+}
+
+# ============================================================================
+# package() - 安装
+# ============================================================================
+package() {
+    local install_dir="${LYCIUM_ROOT}/usr/${pkgname}/${ARCH}"
+    
+    cd "$builddir/build-$ARCH" || return 1
+
+    echo "====== ls command ======" >> "$buildlog" 2>&1
+    pwd >> "$buildlog" 2>&1
+    ls >> "$buildlog" 2>&1
+    echo "====== ls command end ======" >> "$buildlog" 2>&1
+
+    ninja install >> "$buildlog" 2>&1
+    
+    # 验证关键的库文件是否存在
+    if [ ! -f "$install_dir/lib/libOpenEXR-3_2.so" ]; then
+        echo "[OpenEXR] ERROR: Shared library not found!" >> "$buildlog"
+        return 1
+    fi
+    return 0
+}
+
+# ============================================================================
+# check() - 显式定义此函数，防止 lycium 报错
+# ============================================================================
+check() {
+    echo "[OpenEXR] Skipping check for cross-compilation"
+    return 0
+}
+
+# ============================================================================
+# cleanbuild() - 清理
+# ============================================================================
+cleanbuild() {
+    echo "skipped!"
+    rm -rf "$builddir"
+}

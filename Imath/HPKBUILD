@@ -1,0 +1,171 @@
+#!/bin/bash
+# -----------------------------------------------------------------------------
+# Imath HPKBUILD - OpenHarmony 鸿蒙适配
+# Blender / OpenEXR 依赖的基础数学库
+# -----------------------------------------------------------------------------
+pkgname=Imath
+pkgver=3.1.11
+pkgdesc="Imath - A C++ and Python library of 2D/3D vector, matrix, and math operations"
+url="https://github.com/AcademySoftwareFoundation/Imath"
+archs=("arm64-v8a")
+license=("BSD-3-Clause")
+depends=()
+makedepends=("cmake" "ninja")
+source="https://github.com/AcademySoftwareFoundation/Imath/archive/refs/tags/v${pkgver}.tar.gz"
+autounpack=false
+downloadpackage=false
+buildtools="cmake"
+builddir=Imath-${pkgver}
+packagename=${builddir}.tar.gz
+
+# -----------------------------------------------------------------------------
+# prepare() - 下载并解压
+# -----------------------------------------------------------------------------
+prepare() {
+    echo "[Imath] Extracting source..." | tee -a "$buildlog"
+
+    if [ ! -f "${pkgname}-${pkgver}.tar.gz" ]; then
+        echo "[Imath] Source not found. Downloading..." | tee -a "$buildlog"
+        wget "$source" -O "${pkgname}-${pkgver}.tar.gz" 2>&1 | tee -a "$buildlog"
+        if [ $? -ne 0 ]; then
+            echo "[Imath] ERROR: Download failed!" >> "$buildlog"
+            return 1
+        fi
+    fi
+
+    tar -xzf "${pkgname}-${pkgver}.tar.gz" 2>&1 | tee -a "$buildlog"
+    if [ ! -d "$builddir" ]; then
+        echo "[Imath] ERROR: builddir '$builddir' not created" >> "$buildlog"
+        return 1
+    fi
+
+    mkdir -p "$builddir/build-$ARCH"
+    echo "[Imath] Prepare done. builddir=$builddir ARCH=$ARCH" >> "$buildlog"
+    return 0
+}
+
+# -----------------------------------------------------------------------------
+# build() - CMake 交叉编译
+# -----------------------------------------------------------------------------
+build() {
+    local build_dir="$builddir/build-$ARCH"
+    local install_dir="${LYCIUM_ROOT}/usr/${pkgname}/${ARCH}"
+
+    echo "[Imath] Building for $ARCH..." | tee -a "$buildlog"
+    mkdir -p "$install_dir"
+    cd "$build_dir" || return 1
+
+    cmake .. \
+        -G Ninja \
+        -DCMAKE_TOOLCHAIN_FILE="$OHOS_SDK/native/build/cmake/ohos.toolchain.cmake" \
+        -DCMAKE_C_COMPILER="$OHOS_SDK/native/llvm/bin/clang" \
+        -DCMAKE_CXX_COMPILER="$OHOS_SDK/native/llvm/bin/clang++" \
+        -DOHOS_ARCH="$ARCH" \
+        -DOHOS_PLATFORM=OHOS \
+        -DOHOS_STL=c++_shared \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$install_dir" \
+        -DBUILD_SHARED_LIBS=ON \
+        -DBUILD_TESTING=OFF \
+        -DIMATH_INSTALL_PKG_CONFIG=ON \
+        -DIMATH_INSTALL_SYM_LINK=ON \
+        -DPYTHON=OFF \
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+        -DCMAKE_VERBOSE_MAKEFILE=ON \
+        >> "$buildlog" 2>&1
+
+    local ret=$?
+    if [ $ret -ne 0 ]; then
+        echo "[Imath] ERROR: CMake configure failed for $ARCH" >> "$buildlog"
+        return $ret
+    fi
+
+    ninja -j$(nproc) >> "$buildlog" 2>&1
+    ret=$?
+    if [ $ret -ne 0 ]; then
+        echo "[Imath] ERROR: ninja build failed for $ARCH" >> "$buildlog"
+        return $ret
+    fi
+
+    echo "[Imath] Build success for $ARCH" >> "$buildlog"
+    cd "$OLDPWD"
+    return 0
+}
+
+# -----------------------------------------------------------------------------
+# package() - 安装到 LYCIUM_ROOT
+# -----------------------------------------------------------------------------
+package() {
+    local build_dir="$builddir/build-$ARCH"
+    local install_dir="${LYCIUM_ROOT}/usr/${pkgname}/${ARCH}"
+
+    echo "[Imath] Installing to $install_dir..." >> "$buildlog"
+    cd "$build_dir" || return 1
+
+    ninja install >> "$buildlog" 2>&1
+    local ret=$?
+    if [ $ret -ne 0 ]; then
+        echo "[Imath] ERROR: ninja install failed" >> "$buildlog"
+        return $ret
+    fi
+
+    # 验证关键产物
+    if ! ls "$install_dir"/lib/libImath*.so >/dev/null 2>&1; then
+        echo "[Imath] ERROR: libImath*.so not found" >> "$buildlog"
+        return 1
+    fi
+    if [ ! -f "$install_dir/include/Imath/ImathVec.h" ]; then
+        echo "[Imath] ERROR: ImathVec.h not found" >> "$buildlog"
+        return 1
+    fi
+
+    echo "[Imath] Install dir listing:" >> "$buildlog"
+    ls -la "$install_dir/lib"     >> "$buildlog"
+    ls -la "$install_dir/include" >> "$buildlog"
+    return 0
+}
+
+# -----------------------------------------------------------------------------
+# archive() - 打包（可选，保持与 TBB 一致）
+# -----------------------------------------------------------------------------
+archive() {
+    echo "[Imath] Archive step (skipped)" >> "$buildlog"
+    return 0
+}
+
+# -----------------------------------------------------------------------------
+# check() - 验证
+# -----------------------------------------------------------------------------
+check() {
+    local install_dir="${LYCIUM_ROOT}/usr/${pkgname}/${ARCH}"
+    echo "[Imath] Verifying $ARCH build..." >> "$buildlog"
+
+    local so=$(ls "$install_dir"/lib/libImath*.so 2>/dev/null | head -n1)
+    if [ -z "$so" ]; then
+        echo "[Imath] ERROR: no libImath*.so" >> "$buildlog"
+        return 1
+    fi
+
+    file "$so" >> "$buildlog"
+    # 架构检查：arm64-v8a 应该是 aarch64
+    if ! file "$so" | grep -q "aarch64"; then
+        echo "[Imath] WARNING: library is not aarch64!" >> "$buildlog"
+    fi
+
+    # pkg-config 文件检查（Blender 在 find OpenEXR 时会用到）
+    if [ -f "$install_dir/lib/pkgconfig/Imath.pc" ]; then
+        echo "[Imath] pkg-config found:" >> "$buildlog"
+        cat "$install_dir/lib/pkgconfig/Imath.pc" >> "$buildlog"
+    fi
+
+    echo "[Imath] Verification passed" >> "$buildlog"
+    return 0
+}
+
+# -----------------------------------------------------------------------------
+# cleanbuild()
+# -----------------------------------------------------------------------------
+cleanbuild() {
+    echo "[Imath] Cleaning..." >> "$buildlog"
+    rm -rf "$builddir"
+}

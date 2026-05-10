@@ -1,0 +1,43 @@
+diff -ruN a/Modules/socketmodule.h b/Modules/socketmodule.h
+--- a/Modules/socketmodule.h
++++ b/Modules/socketmodule.h
+@@ -1,5 +1,6 @@
+ /* Socket module header file */
+-
++#define CAN_RAW_FD_FRAMES 5 
++#define CAN_RAW_JOIN_FILTERS 1
+ /* Includes needed for the sockaddr_* symbols below */
+ #ifndef MS_WINDOWS
+ #ifdef __VMS
+diff -ruN a/configure b/configure
+--- a/configure
++++ b/configure
+@@ -6559,6 +6559,19 @@
+ #undef unix
+ #if defined(__ANDROID__)
+     # Android is not a multiarch system.
++#elif defined(__OHOS__)
++    # OpenHarmony / HarmonyOS.
++# if defined(__x86_64__) && defined(__LP64__)
++        x86_64-linux-ohos
++# elif defined(__i386__)
++        i386-linux-ohos
++# elif defined(__aarch64__) && defined(__AARCH64EL__)
++        aarch64-linux-ohos
++# elif defined(__arm__)
++        arm-linux-ohos
++# else
++#   error unknown OHOS platform triplet
++# endif
+ #elif defined(__linux__)
+ # if defined(__x86_64__) && defined(__LP64__)
+         x86_64-linux-gnu
+@@ -13219,7 +13219,7 @@
+ case $PLATFORM_TRIPLET in #(
+   x86_64-linux-gnu) :
+     perf_trampoline=yes ;; #(
+-  aarch64-linux-gnu) :
++  aarch64-linux-ohos) :
+     perf_trampoline=yes ;; #(
+   *) :
+     perf_trampoline=no
